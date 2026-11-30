@@ -1,0 +1,9 @@
+# Used only by review.py when it asks git for "function context" diffs (git show -W): tells git where Swift,
+# Kotlin, Java and Objective-C functions and types start, so a hunk is widened to the whole changed declaration.
+*.swift diff=swift
+*.kt diff=kotlin
+*.kts diff=kotlin
+*.java diff=java
+*.m diff=objc
+*.mm diff=objc
+*.h diff=objc

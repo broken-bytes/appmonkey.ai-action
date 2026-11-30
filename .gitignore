@@ -1,0 +1,7 @@
+.appmonkey-cache/
+appmonkey-bundle.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.DS_Store

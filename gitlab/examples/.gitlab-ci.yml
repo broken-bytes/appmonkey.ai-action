@@ -1,0 +1,9 @@
+# .gitlab-ci.yml: AppMonkey reviews every merge request and keeps the baseline of the default branch up to date.
+include:
+  - remote: https://raw.githubusercontent.com/broken-bytes/appmonkey.ai-action/v1/gitlab/appmonkey.yml
+
+stages:
+  - test
+
+variables:
+  APPMONKEY_SERVER: https://api.appmonkey.ai

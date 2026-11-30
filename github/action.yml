@@ -1,0 +1,71 @@
+name: AppMonkey
+description: Mobile code review by AppMonkey. Analyses the change in your CI and sends the results to AppMonkey.
+author: broken-bytes
+
+inputs:
+  server:
+    description: The AppMonkey cloud to send the results to.
+    default: https://api.appmonkey.ai
+  mode:
+    description: "auto (pull requests are reviewed, pushes to the default branch update the baseline), review or baseline"
+    default: auto
+  default-branch:
+    description: >-
+      The branch AppMonkey compares pull requests with (its knowledge of the app). Its first run is the initial scan;
+      until that finished, pull request reviews are refused. Empty: the repository's default branch.
+    default: ""
+  audience:
+    description: Audience of the OIDC token AppMonkey checks.
+    default: appmonkey
+  dry-run:
+    description: Build the results but don't send them (they are written to appmonkey-bundle.json).
+    default: "false"
+  python-version:
+    description: Python for the runner (3.12 or newer; standard library only). The engine itself is a compiled executable.
+    default: "3.12"
+  fail-on:
+    description: "Fail the job when a suggestion on the changed files has this severity or higher: none, info, low, medium, high or critical. The results are uploaded either way."
+    default: none
+  sarif-file:
+    description: Also write the review's suggestions as SARIF 2.1.0 to this path (e.g. for github/codeql-action/upload-sarif). Empty to skip.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/appmonkey-cache
+        key: appmonkey-${{ runner.os }}-${{ github.event.pull_request.base.ref || github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          appmonkey-${{ runner.os }}-${{ github.event.pull_request.base.ref || github.ref_name }}-
+          appmonkey-${{ runner.os }}-
+
+    - name: AppMonkey
+      shell: bash
+      # Everything from the event goes in through env, never into the script text (no script injection via a PR
+      # title or branch name).
+      env:
+        AM_SERVER: ${{ inputs.server }}
+        AM_MODE: ${{ inputs.mode }}
+        AM_DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        AM_AUDIENCE: ${{ inputs.audience }}
+        AM_DRY_RUN: ${{ inputs.dry-run }}
+        AM_FAIL_ON: ${{ inputs.fail-on }}
+        AM_SARIF: ${{ inputs.sarif-file }}
+        AM_CACHE_DIR: ${{ runner.temp }}/appmonkey-cache
+        GH_EVENT_NAME: ${{ github.event_name }}
+        GH_PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_PR_TITLE: ${{ github.event.pull_request.title }}
+        GH_PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        GH_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GH_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        GH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        GH_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        GH_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

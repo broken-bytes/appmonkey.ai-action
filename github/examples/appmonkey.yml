@@ -1,0 +1,32 @@
+# .github/workflows/appmonkey.yml: AppMonkey reviews every pull request and keeps the baseline of the default
+# branch up to date. Install the AppMonkey GitHub App on the repository first.
+name: AppMonkey
+
+on:
+  pull_request:          # never pull_request_target: that would run the PR's code with your secrets
+  push:
+    branches: [main]     # the default branch (same as `default-branch` below): its pushes update the baseline
+  workflow_dispatch:     # run it on main by hand for the initial scan
+
+permissions:
+  contents: read
+  id-token: write        # the OIDC token that proves to AppMonkey which repository sends the results
+
+concurrency:
+  group: appmonkey-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appmonkey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the review needs the merge base with the target branch
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: broken-bytes/appmonkey.ai-action/github@v1
+        with:
+          # The branch AppMonkey compares pull requests with. Its first run is the initial scan; until it finished,
+          # pull request reviews are refused (the job fails at once with "no baseline yet").
+          default-branch: main

@@ -1,0 +1,57 @@
+# AppMonkey for GitLab CI. Include it in .gitlab-ci.yml:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/broken-bytes/appmonkey.ai-action/v1/gitlab/appmonkey.yml
+#   variables:
+#     APPMONKEY_SERVER: https://api.appmonkey.ai
+#
+# Merge request pipelines are reviewed; pushes to the default branch update the baseline (the first one, or a manual
+# pipeline on it, is the initial scan: merge requests are refused before it). The job proves which
+# project it runs for with GitLab's OIDC token (id_tokens), so no secret has to be stored.
+
+variables:
+  APPMONKEY_SERVER: https://api.appmonkey.ai
+  APPMONKEY_RUNNER_REPO: https://github.com/broken-bytes/appmonkey.ai-action.git
+  APPMONKEY_RUNNER_REF: v1
+  APPMONKEY_AUDIENCE: appmonkey
+  # Fail the job when a suggestion on the changed files has this severity or higher (none, info, low, medium,
+  # high, critical); the results are uploaded either way.
+  APPMONKEY_FAIL_ON: none
+  # The branch merge requests are compared with (empty: the project's default branch). Its first pipeline is the
+  # initial scan; until that finished, merge request reviews are refused.
+  APPMONKEY_DEFAULT_BRANCH: ""
+
+.appmonkey:
+  image: python:3.12-slim
+  stage: test
+  id_tokens:
+    APPMONKEY_ID_TOKEN:
+      aud: $APPMONKEY_AUDIENCE
+  variables:
+    GIT_DEPTH: "0"   # the review needs the merge base with the target branch
+  cache:
+    key: appmonkey-$CI_DEFAULT_BRANCH
+    paths:
+      - .appmonkey-cache/
+  before_script:
+    - command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git >/dev/null)
+    - git clone --quiet --depth 1 --branch "$APPMONKEY_RUNNER_REF" "$APPMONKEY_RUNNER_REPO" /tmp/appmonkey-runner
+  script:
+    - bash /tmp/appmonkey-runner/gitlab/run.sh
+  artifacts:
+    when: always
+    paths:
+      - appmonkey-bundle.json
+    expire_in: 1 week
+
+appmonkey-review:
+  extends: .appmonkey
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+appmonkey-baseline:
+  extends: .appmonkey
+  rules:
+    # every push / manual pipeline of a branch; gitlab/run.sh only analyses APPMONKEY_DEFAULT_BRANCH (default:
+    # $CI_DEFAULT_BRANCH) and ends at once for other branches
+    - if: $CI_COMMIT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")

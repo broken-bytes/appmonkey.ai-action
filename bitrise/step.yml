@@ -1,0 +1,73 @@
+title: AppMonkey code review
+summary: Mobile code review by AppMonkey. Analyses the change in your build and sends the results to AppMonkey.
+description: |-
+  Pull request builds are reviewed (AppMonkey comments on the GitHub pull request); builds of the default branch
+  update the baseline. Pull requests from forks are skipped.
+
+  Works best with a full (not shallow) clone in the Git Clone step; the runner fetches missing commits otherwise. Needs Python 3.12 or newer (installed with Homebrew on macOS stacks when missing).
+
+  Create an upload token for the repository on the AppMonkey dashboard (organisation settings, "CI tokens") and add
+  it as the secret `APPMONKEY_TOKEN` (not exposed to pull requests from forks).
+website: https://appmonkey.ai
+source_code_url: https://github.com/broken-bytes/appmonkey.ai-action
+support_url: https://github.com/broken-bytes/appmonkey.ai-action/issues
+
+project_type_tags:
+  - ios
+  - android
+  - react-native
+  - flutter
+  - kotlin-multiplatform
+type_tags:
+  - code-review
+
+is_requires_admin_user: false
+is_always_run: false
+is_skippable: true
+run_if: ""
+
+toolkit:
+  bash:
+    entry_file: step.sh
+
+inputs:
+  - appmonkey_token: $APPMONKEY_TOKEN
+    opts:
+      title: Upload token
+      summary: The repository's AppMonkey upload token (am_...), from the dashboard's organisation settings.
+      is_required: true
+      is_sensitive: true
+  - server: https://api.appmonkey.ai
+    opts:
+      title: AppMonkey server
+      summary: The AppMonkey cloud to send the results to.
+  - mode: auto
+    opts:
+      title: Mode
+      summary: auto (pull requests are reviewed, the default branch updates the baseline), review or baseline.
+      value_options:
+        - auto
+        - review
+        - baseline
+  - default_branch: ""
+    opts:
+      title: Default branch
+      summary: The repository's default branch. Empty to use origin's HEAD branch from the clone.
+  - fail_on: none
+    opts:
+      title: Fail on
+      summary: Fail the step when a suggestion on the changed files has this severity or higher. The results are uploaded either way.
+      value_options:
+        - none
+        - info
+        - low
+        - medium
+        - high
+        - critical
+  - dry_run: "no"
+    opts:
+      title: Dry run
+      summary: Build the results but don't send them (written to $BITRISE_DEPLOY_DIR/appmonkey-bundle.json).
+      value_options:
+        - "yes"
+        - "no"
