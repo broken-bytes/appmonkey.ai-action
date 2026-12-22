@@ -40,7 +40,29 @@ def build(ctx, kind: str, engine_results: dict, change: dict | None = None, engi
         doc["change"] = change
     if review_instructions:
         doc["review_instructions"] = review_instructions
+    if left_out := drop_raw_graph(engine_results):
+        doc["warnings"].append(f"the code graph's raw nodes and relationships ({left_out:,}) stayed in the CI; "
+                               "analyze.result.graph and graph_insights summarise them")
     return shrink(doc)
+
+
+RAW_GRAPH_KEYS = ("nodes", "relationships")
+
+
+def drop_raw_graph(engine_results: dict) -> int:
+    """Empties the code graph's raw nodes and relationships (analyze.result.adapters[].nodes / .relationships) and
+    returns how many entries were left out. They are nearly all of a large app's bundle (about 100 MB of 116 MB for
+    a 4,600-file iOS app, over the cloud's limit) and the cloud reads none of them: it uses the counts in
+    analyze.result.graph and the engine's graph_insights, and the dashboard never loads them. The engine keeps its own
+    copy in its state directory (the CI cache), so the next run is still incremental."""
+    adapters = ((engine_results.get("analyze") or {}).get("result") or {}).get("adapters")
+    left_out = 0
+    for a in adapters if isinstance(adapters, list) else []:
+        for key in RAW_GRAPH_KEYS if isinstance(a, dict) else ():
+            if isinstance(a.get(key), list) and a[key]:
+                left_out += len(a[key])
+                a[key] = []
+    return left_out
 
 
 def cap_instructions(text: str) -> tuple[str, bool]:

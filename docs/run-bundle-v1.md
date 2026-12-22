@@ -74,6 +74,12 @@ large files) the file is not compared.
 
 Limits: 25 MB uncompressed; above that, file contents are dropped (largest first, `"content_dropped": true`, with `base_content`).
 
+The code graph's raw `nodes` and `relationships` (`engine_results.analyze.result.adapters[].nodes` / `.relationships`)
+are always sent empty, with a warning naming how many entries were left out. For a large app they are nearly the
+whole bundle (about 100 MB of 116 MB for a 4,600-file iOS app), and the cloud reads none of them: it uses the counts
+in `analyze.result.graph` and the engine's `graph_insights`. The engine keeps the full graph in its state directory in
+the CI cache.
+
 `review_instructions` (optional, review only): the text of the repository's `.appmonkey/review.md` at
 `context.base_sha`, the PR's target branch (`git cat-file blob $BASE_SHA:.appmonkey/review.md`), never at the head,
 so a pull request can't change the rules it is reviewed by. At most 8,192 bytes of UTF-8: the runner cuts longer

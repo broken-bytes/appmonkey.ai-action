@@ -307,6 +307,29 @@ def test_large_bundles_drop_file_contents(monkeypatch):
     assert doc["change"]["files"][1]["content"] == "y" * 100 and doc["warnings"]
 
 
+@pytest.mark.parametrize("kind", ["review", "baseline"])
+def test_the_raw_code_graph_stays_in_the_ci(kind):
+    """A large app's raw graph is ~100 MB (over the cloud's 30 MB limit) and the cloud reads none of it."""
+    ctx = context.Context(provider="github", forge_url="x", repository="a/b", event=kind, head_sha="a" * 40,
+                          base_sha="b" * 40 if kind == "review" else None, pr_number=1 if kind == "review" else None)
+    graph = {"adapter_id": "code-graph", "status": "succeeded", "findings": [], "diagnostics": [], "data": {"k": 1},
+             "nodes": [{"id": i} for i in range(3)], "relationships": [{"from": 0, "to": 1}, {"from": 1, "to": 2}]}
+    checks = {"adapter_id": "swift-checks", "status": "succeeded", "findings": [{"id": "f"}], "diagnostics": [],
+              "nodes": [], "relationships": []}
+    results = {"analyze": {"result": {"adapters": [graph, checks], "findings": [{"id": "f"}],
+                                      "graph": {"nodes": 3, "relationships": 2}, "graph_insights": {"files": []}}},
+               "suggest": {"result": {"suggestions": []}}}
+    change = {"base": "c" * 40, "head": "a" * 40, "files": [], "deleted": []} if kind == "review" else None
+    doc = bundle.build(ctx, kind, results, change=change)
+    a = doc["engine_results"]["analyze"]["result"]
+    assert [(x["nodes"], x["relationships"]) for x in a["adapters"]] == [([], []), ([], [])]
+    assert a["adapters"][0]["data"] == {"k": 1} and a["adapters"][1]["findings"] == [{"id": "f"}]
+    assert a["graph"] == {"nodes": 3, "relationships": 2} and a["graph_insights"] == {"files": []}
+    assert any("raw nodes and relationships (5)" in w for w in doc["warnings"])
+    # nothing to leave out: no warning, and documents without adapters are untouched
+    assert not bundle.build(ctx, kind, {"suggest": {"result": {}}}, change=change)["warnings"]
+
+
 # ───────────────────────── team review instructions (.appmonkey/review.md) ─────────────────────────
 
 
