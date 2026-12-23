@@ -119,6 +119,20 @@ vulnerabilities in your lockfiles (`Package.resolved`, Gradle lockfiles, ...) as
 lockfile. A failed download or checksum check never fails the job: it logs a warning and the audit is skipped.
 `APPMONKEY_OSV=0` (job variable / environment) turns the download off.
 
+**Tests and coverage:** put the AppMonkey step after your tests, in the same job. It reads the reports they wrote
+(nothing is run): Kover / JaCoCo / Cobertura XML, LCOV and Xcode result bundles for coverage, JUnit XML (Gradle,
+Surefire, fastlane scan) and result bundles (Xcode 16+) for test results. Only the changed files' coverage and the
+test totals, failures and flaky tests (failed, then passed on a retry) are sent. Reviews then name the changed
+lines no test runs, the merge risk counts them, and failing or flaky tests show up in the summary. Reports from before
+the checkout are ignored. Other locations: `coverage`, `test-results` and `xcresult` (GitHub inputs) /
+`APPMONKEY_COVERAGE`, `APPMONKEY_TEST_RESULTS` (globs, or `off`) and `APPMONKEY_XCRESULT`. Xcode Cloud: run the script
+from `ci_post_xcodebuild.sh` to include its test results.
+
+```yaml
+  - run: ./gradlew koverXmlReport testDebugUnitTest
+  - uses: broken-bytes/appmonkey.ai-action/github@v1
+```
+
 **Before you push:** `scripts/appmonkey-ci.sh local [--base REF] [--fail-on high]` runs the engine on your branch's
 changes (committed, staged, unstaged and new files) against the default branch and prints the suggestions. Nothing is
 uploaded. It gets the engine with an upload token (`APPMONKEY_TOKEN`), or uses `APPMONKEY_ENGINE_BIN`. Use it as a git

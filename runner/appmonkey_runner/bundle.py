@@ -6,6 +6,7 @@ schema "appmonkey.run-bundle/1" (docs/run-bundle-v1.md):
    "change": {"base" (merge base), "head", "files": [...], "deleted": [...]},             (review only)
    "engine_results": {"analyze": {...}, "suggest": {...}}  (review)  or  {discover, analyze, ...} (baseline),
    "review_instructions": "..."  (review, optional: .appmonkey/review.md at context.base_sha, <= 8 KB),
+   "quality": {"coverage": {...}, "tests": {...}}  (optional: the CI's own test and coverage reports, reports.py),
    "warnings": [...]}
 """
 
@@ -31,7 +32,7 @@ def now() -> str:
 
 def build(ctx, kind: str, engine_results: dict, change: dict | None = None, engine_version: str | None = None,
           engine_source: str | None = None, warnings: list[str] | None = None,
-          review_instructions: str | None = None) -> dict:
+          review_instructions: str | None = None, quality: dict | None = None) -> dict:
     doc = {"schema": SCHEMA, "kind": kind, "created_at": now(),
            "runner": {"version": __version__},
            "engine": {"version": engine_version, "source": engine_source},
@@ -40,6 +41,8 @@ def build(ctx, kind: str, engine_results: dict, change: dict | None = None, engi
         doc["change"] = change
     if review_instructions:
         doc["review_instructions"] = review_instructions
+    if quality:
+        doc["quality"] = quality
     if left_out := drop_raw_graph(engine_results):
         doc["warnings"].append(f"the code graph's raw nodes and relationships ({left_out:,}) stayed in the CI; "
                                "analyze.result.graph and graph_insights summarise them")

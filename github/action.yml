@@ -29,6 +29,21 @@ inputs:
   sarif-file:
     description: Also write the review's suggestions as SARIF 2.1.0 to this path (e.g. for github/codeql-action/upload-sarif). Empty to skip.
     default: ""
+  coverage:
+    description: >-
+      Coverage reports your tests wrote before this step (globs relative to the checkout, comma- or newline-separated),
+      "off" for none. Empty: the usual Kover, JaCoCo, Cobertura and LCOV locations, and Xcode result bundles.
+    default: ""
+  test-results:
+    description: >-
+      Test result reports (JUnit XML globs), "off" for none. Empty: the usual Gradle, Surefire and fastlane locations,
+      and Xcode result bundles.
+    default: ""
+  xcresult:
+    description: >-
+      An Xcode result bundle to read test results and coverage from (xcodebuild's -resultBundlePath). Empty: bundles
+      in the checkout and this checkout's newest one in DerivedData.
+    default: ""
 
 runs:
   using: composite
@@ -57,6 +72,9 @@ runs:
         AM_DRY_RUN: ${{ inputs.dry-run }}
         AM_FAIL_ON: ${{ inputs.fail-on }}
         AM_SARIF: ${{ inputs.sarif-file }}
+        AM_COVERAGE: ${{ inputs.coverage }}
+        AM_TEST_RESULTS: ${{ inputs.test-results }}
+        AM_XCRESULT: ${{ inputs.xcresult }}
         AM_CACHE_DIR: ${{ runner.temp }}/appmonkey-cache
         GH_EVENT_NAME: ${{ github.event_name }}
         GH_PR_NUMBER: ${{ github.event.pull_request.number }}

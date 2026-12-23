@@ -12,6 +12,8 @@
 # at that severity: exit 1). Other variables: APPMONKEY_SERVER (default https://api.appmonkey.ai), APPMONKEY_MODE
 # (auto | review | baseline), APPMONKEY_DEFAULT_BRANCH (default: origin's HEAD branch), APPMONKEY_FAIL_ON,
 # APPMONKEY_DRY_RUN (true | false), APPMONKEY_PYTHON.
+# Test results and coverage: ci_post_clone runs before any test. Call this script from ci_post_xcodebuild.sh instead
+# (or as well) to include them: after a test action it reads Xcode Cloud's result bundle ($CI_RESULT_BUNDLE_PATH).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +49,9 @@ run() {
   export APPMONKEY_FORGE_URL="${APPMONKEY_FORGE_URL:-https://$AM_REMOTE_HOST}"
   export APPMONKEY_REPOSITORY="${APPMONKEY_REPOSITORY:-$AM_REMOTE_PATH}"
   export APPMONKEY_SERVER="${APPMONKEY_SERVER:-https://api.appmonkey.ai}"
+  if [ -n "${CI_RESULT_BUNDLE_PATH:-}" ] && [ -z "${APPMONKEY_XCRESULT:-}" ]; then
+    export APPMONKEY_XCRESULT="$CI_RESULT_BUNDLE_PATH"  # ci_post_xcodebuild.sh after a test action
+  fi
   export APPMONKEY_CACHE_DIR="${APPMONKEY_CACHE_DIR:-${TMPDIR:-/tmp}/appmonkey-cache}"
   export APPMONKEY_DEFAULT_BRANCH="${APPMONKEY_DEFAULT_BRANCH:-$(am_default_branch "$SRC" || true)}"
 

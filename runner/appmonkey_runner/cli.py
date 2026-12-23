@@ -27,7 +27,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, bundle, context, engine, engine_fetch, gitdiff, upload
+from . import __version__, bundle, context, engine, engine_fetch, gitdiff, reports, upload
 
 
 def log(msg: str) -> None:
@@ -57,7 +57,7 @@ def failing(doc: dict, threshold: str | None) -> list[dict]:
     return [s for s in sugg if s.get("severity") in SEVERITIES and SEVERITIES.index(s["severity"]) >= rank]
 
 
-def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None) -> dict:
+def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None, since: float = 0.0) -> dict:
     gitdiff.ensure_commit(repo, ctx.head_sha, ctx.head_ref)
     _at_head(repo, ctx.head_sha)
     gitdiff.ensure_commit(repo, ctx.base_sha, ctx.base_ref)
@@ -86,11 +86,13 @@ def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None) -> dict
             + (f" (cut to {bundle.MAX_INSTRUCTIONS_BYTES} bytes)" if cut else ""))
     if cut:
         warnings.append(f"{bundle.INSTRUCTIONS_FILE} was cut to {bundle.MAX_INSTRUCTIONS_BYTES} bytes")
+    quality = reports.collect(repo, {f["path"]: f.get("changed_lines") or [] for f in change["files"]}, since, log)
     return bundle.build(ctx, "review", results, change=change, engine_version=engine.version() if use_engine else None,
-                        engine_source=bundle.engine_source(), warnings=warnings, review_instructions=instructions)
+                        engine_source=bundle.engine_source(), warnings=warnings, review_instructions=instructions,
+                        quality=quality)
 
 
-def _baseline(ctx, repo: Path, use_engine: bool) -> dict:
+def _baseline(ctx, repo: Path, use_engine: bool, since: float = 0.0) -> dict:
     gitdiff.ensure_commit(repo, ctx.head_sha, ctx.head_ref)
     _at_head(repo, ctx.head_sha)
     results, warnings = {}, []
@@ -101,7 +103,8 @@ def _baseline(ctx, repo: Path, use_engine: bool) -> dict:
     else:
         warnings.append("the analysis engine was skipped (--no-engine)")
     return bundle.build(ctx, "baseline", results, engine_version=engine.version() if use_engine else None,
-                        engine_source=bundle.engine_source(), warnings=warnings)
+                        engine_source=bundle.engine_source(), warnings=warnings,
+                        quality=reports.collect(repo, {}, since, log))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -123,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "local":
         return _local(args)
+    # Test and coverage reports must be newer than the checkout; taken before the runner's own git commands.
+    since = reports.checkout_time(Path(args.repo).resolve())
 
     try:
         ctx = context.from_env(event=None if args.command in ("auto", "context") else args.command)
@@ -167,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path(args.repo).resolve()
     try:
-        doc = (_review(ctx, repo, not args.no_engine, args.sarif) if ctx.event == "review"
-               else _baseline(ctx, repo, not args.no_engine))
+        doc = (_review(ctx, repo, not args.no_engine, args.sarif, since) if ctx.event == "review"
+               else _baseline(ctx, repo, not args.no_engine, since))
     except (gitdiff.GitError, engine.EngineError) as e:
         log(str(e))
         return 3

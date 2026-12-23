@@ -61,6 +61,7 @@ an older cloud: 404), the runner goes ahead and the upload decides; uploads are 
     // baseline: discover, analyze, profile, parity, suggest, history
   },
   "review_instructions": "…",             // review only, optional: see below
+  "quality": {"coverage": {…}, "tests": {…}},   // optional: the CI's own test and coverage reports, see below
   "warnings": []
 }
 ```
@@ -86,3 +87,29 @@ so a pull request can't change the rules it is reviewed by. At most 8,192 bytes 
 files (at a line end, with a warning) and the cloud cuts the field the same way. Left out when the file doesn't
 exist. Any other type than a string is refused (400). The cloud adds the parts that apply to each changed file to
 that file's AI review prompt (format: the cloud's `Server/README.md`).
+
+`quality` (optional): what the CI's own test step reported (`runner/appmonkey_runner/reports.py`). Nothing is run for
+it; reports older than the checkout are ignored. Left out when no report was found.
+
+```jsonc
+"quality": {
+  "coverage": {                              // review only: Kover / JaCoCo / Cobertura XML, LCOV, .xcresult
+    "tools": ["kover"], "reports": ["app/build/reports/kover/report.xml"],
+    "files": {                               // changed source files found in a report
+      "app/src/main/java/com/acme/Login.kt": {
+        "executable": 40, "covered": 31,     // the whole file
+        "changed_executable": 12, "changed_covered": 7,
+        "uncovered": [14, 15, 22, 23, 30]    // changed executable lines no test ran (at most 200)
+      }
+    },
+    "not_in_report": ["app/src/main/java/com/acme/New.kt"]   // changed source files no report names
+  },
+  "tests": {                                 // JUnit XML, .xcresult (Xcode 16+)
+    "tools": ["junit"], "reports": ["…"], "total": 512, "passed": 506, "failed": 2, "skipped": 4,
+    "failures": [{"classname": "com.acme.LoginTest", "name": "rejectsEmpty", "message": "…", "file": "LoginTest.kt",
+                  "line": 42}],              // at most 30; message at most 500 characters
+    "flaky": [{"classname": "…", "name": "…", "message": "…"}]   // failed, then passed on a retry in this run
+  },
+  "warnings": ["coverage report report.xml: …"]
+}
+```
