@@ -40,6 +40,8 @@ an older cloud: 404), the runner goes ahead and the upload decides; uploads are 
     "files": [
       {
         "path": "App/Login.swift", "added": 12, "removed": 3,
+        "size": 5120, "base_size": 4870,      // bytes at head / at the merge base (left out for added files);
+                                              // a Git LFS file counts with its real size
         "changed_lines": [10, 11, 12],        // added or modified lines (file after the change)
         "commentable": [7, 8, 9, 10, 11, 12, 13, 14, 15], // lines a PR comment may point at
         "source": true,                       // Swift, Objective-C, Kotlin or Java: the rest is set too

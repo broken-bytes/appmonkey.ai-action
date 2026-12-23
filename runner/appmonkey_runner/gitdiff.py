@@ -81,6 +81,45 @@ def changed_files(repo: Path, base: str, head: str) -> tuple[list[str], list[str
     return changed, deleted, stats
 
 
+LFS_POINTER = re.compile(rb"^version https://git-lfs\.github\.com/spec/v1\n(?:.*\n)*?size (\d+)", re.M)
+
+
+def blob_sizes(repo: Path, base: str, head: str) -> dict[str, dict]:
+    """{path: {"size", "base_size"?}} of the changed files in bytes (base_size only when the file existed at base,
+    under its old name for a rename). A Git LFS pointer counts with the size of the file it points to."""
+    entries = []
+    for line in git(repo, "diff", "--raw", "--no-abbrev", "-M", "--diff-filter=ACMR", base, head).splitlines():
+        meta, _, paths = line.partition("\t")
+        fields = meta.split()
+        if len(fields) < 5 or not paths:
+            continue
+        old_sha, new_sha = fields[2], fields[3]
+        entries.append((paths.split("\t")[-1], None if set(old_sha) == {"0"} else old_sha, new_sha))
+    shas = sorted({s for _, old, new in entries for s in (old, new) if s})
+    if not shas:
+        return {}
+    res = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objectsize)"],
+                         input="\n".join(shas) + "\n", capture_output=True, text=True, timeout=300)
+    sizes = {}
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            sizes[parts[0]] = int(parts[1])
+    small = [s for s in shas if sizes.get(s, 0) < 1024]
+    if small:  # LFS pointers are about 130 bytes
+        res = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input=("\n".join(small) + "\n").encode(),
+                             capture_output=True, timeout=300)
+        for m in re.finditer(rb"^([0-9a-f]{40,64}) blob (\d+)\n", res.stdout, re.M):
+            body = res.stdout[m.end():m.end() + int(m.group(2))]
+            if (lfs := LFS_POINTER.match(body)) is not None:
+                sizes[m.group(1).decode()] = int(lfs.group(1))
+    out = {}
+    for path, old, new in entries:
+        if new in sizes:
+            out[path] = {"size": sizes[new], **({"base_size": sizes[old]} if old and old in sizes else {})}
+    return out
+
+
 def _git_diff(repo: Path, base: str, head: str, path: str, function_context: bool) -> str:
     args = ["-c", f"core.attributesFile={HERE / 'diff.gitattributes'}", "-c", f"diff.swift.xfuncname={SWIFT_FUNCNAME}",
             "diff", "--no-color", "--no-prefix", base]
@@ -189,9 +228,13 @@ def collect(repo: Path, base: str, head: str, provider: str) -> dict:
     """The "change" section of a review bundle."""
     changed, deleted, stats = changed_files(repo, base, head)
     origins = base_paths(repo, base, head) if any(release_file(p) for p in changed) else {}
+    try:
+        sizes = blob_sizes(repo, base, head)
+    except (GitError, OSError, subprocess.SubprocessError):
+        sizes = {}  # optional (the cloud's app size facts)
     files = []
     for path in changed:
-        entry = {"path": path, **stats.get(path, {"added": None, "removed": None}),
+        entry = {"path": path, **stats.get(path, {"added": None, "removed": None}), **sizes.get(path, {}),
                  "commentable": commentable_lines(repo, base, head, path, provider),
                  "changed_lines": changed_lines(repo, base, head, path)}
         if path.endswith(SOURCE_SUFFIXES):

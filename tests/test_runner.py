@@ -288,6 +288,29 @@ def test_build_files_carry_their_base_version_for_the_release_impact(tmp_path):
     assert not gitdiff.release_file("Pods/Firebase/Info.plist") and gitdiff.release_file("gradle/libs.versions.toml")
 
 
+def test_changed_files_carry_their_sizes(tmp_path):
+    r = tmp_path / "r"
+    r.mkdir()
+    git(r, "init", "-q")
+    (r / "A.swift").write_text("let a = 1\n")
+    (r / "old.png").write_bytes(b"\x89PNG" + b"\0" * 996)
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "init")
+    base = git(r, "rev-parse", "HEAD")
+    (r / "A.swift").write_text("let a = 1\nlet b = 2\n")
+    git(r, "mv", "old.png", "hero.png")
+    (r / "hero.png").write_bytes(b"\x89PNG" + b"\1" * 4996)
+    lfs = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 7340032\n"
+    (r / "intro.mp4").write_text(lfs)
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "assets")
+    files = {f["path"]: f for f in gitdiff.collect(r, base, git(r, "rev-parse", "HEAD"), "github")["files"]}
+    assert (files["A.swift"]["size"], files["A.swift"]["base_size"]) == (20, 10)
+    assert files["intro.mp4"]["size"] == 7340032 and "base_size" not in files["intro.mp4"]  # LFS: the real size
+    hero = files["hero.png"]  # rewritten: not detected as a rename, so a new file
+    assert hero["size"] == 5000 and hero.get("base_size") in (None, 1000)
+
+
 def test_dropping_a_build_file_s_content_drops_its_base_version(monkeypatch):
     monkeypatch.setattr(bundle, "MAX_BYTES", 2_000)
     ctx = context.Context(provider="github", forge_url="x", repository="a/b", event="review", head_sha="a" * 40)
