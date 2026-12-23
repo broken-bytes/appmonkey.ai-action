@@ -869,3 +869,39 @@ def test_engine_bin_overrides_the_download(repo, engine_cloud, tmp_path):
     res = engine_run(repo, engine_cloud, APPMONKEY_ENGINE_BIN=str(fake))
     assert res.returncode == 0, res.stderr
     assert not [p for p, _ in engine_cloud["requests"] if str(p).startswith("/v1/engine")]
+
+
+CHANGED_LINES_ENGINE = """#!/bin/sh
+# a fake engine that knows --changed-lines (when $KNOWS is set) and records its arguments and the listings
+if [ "$2" = "--help" ]; then [ -n "$KNOWS" ] && echo "  --changed-lines CHANGED_LINES"; exit 0; fi
+echo "$@" > "$RECORD/args"
+out=""
+while [ $# -gt 0 ]; do
+  [ "$1" = "-o" ] && out="$2"
+  [ "$1" = "--changed-lines" ] && cp "${2#@}" "$RECORD/lines"
+  shift
+done
+printf '{"result": {}}' > "$out"
+"""
+
+
+@pytest.mark.parametrize("knows", [True, False])
+def test_changed_lines_go_only_to_engines_that_know_the_option(tmp_path, monkeypatch, knows):
+    sys.path.insert(0, str(ROOT / "runner"))
+    from appmonkey_runner import engine
+
+    fake = tmp_path / f"engine-{knows}"
+    fake.write_text(CHANGED_LINES_ENGINE)
+    fake.chmod(0o755)
+    monkeypatch.setenv("RECORD", str(tmp_path))
+    monkeypatch.setenv("APPMONKEY_CACHE_DIR", str(tmp_path / "cache"))
+    if knows:
+        monkeypatch.setenv("KNOWS", "1")
+    engine.use(fake)
+    engine.run("analyze", tmp_path, changed=["A.swift", "B.kt", "C.png"],
+               lines={"A.swift": [9, 3, 4, 5], "B.kt": [1], "C.png": []})
+    args = (tmp_path / "args").read_text()
+    assert ("--changed-lines" in args) is knows and "--changed-files" in args
+    if knows:
+        assert (tmp_path / "lines").read_text() == "A.swift\t3-5,9\nB.kt\t1\n"
+    assert engine.line_ranges([7, 1, 2, 2, 3, 10, 11]) == "1-3,7,10-11"

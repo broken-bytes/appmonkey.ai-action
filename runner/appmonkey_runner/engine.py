@@ -46,6 +46,33 @@ def env(untrusted: bool) -> dict:
     return e
 
 
+_OPTIONS: dict[tuple[str, str, str], bool] = {}
+
+
+def supports(cmd: str, option: str) -> bool:
+    """Whether the selected engine knows an option: older engines reject options they don't know."""
+    key = (_command()[0], cmd, option)
+    if key not in _OPTIONS:
+        try:
+            res = subprocess.run([*_command(), cmd, "--help"], capture_output=True, text=True, errors="replace",
+                                 timeout=120)
+            _OPTIONS[key] = res.returncode == 0 and option in res.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _OPTIONS[key] = False
+    return _OPTIONS[key]
+
+
+def line_ranges(lines: list[int]) -> str:
+    """[3, 4, 5, 9] -> "3-5,9" """
+    out: list[str] = []
+    for n in sorted(set(lines)):
+        if out and n == int(out[-1].rsplit("-", 1)[-1]) + 1:
+            out[-1] = f"{out[-1].split('-', 1)[0]}-{n}"
+        else:
+            out.append(str(n))
+    return ",".join(out)
+
+
 def version() -> str | None:
     try:
         res = subprocess.run([*_command(), "--version"], capture_output=True, text=True, timeout=120)
@@ -56,9 +83,10 @@ def version() -> str | None:
 
 def run(cmd: str, repo: Path, *, snapshot: str | None = None, changed: list[str] | None = None,
         repository_id: str | None = None, untrusted: bool = False, timeout: int = 1800,
-        extra: tuple[str, ...] = ()) -> dict:
+        extra: tuple[str, ...] = (), lines: dict[str, list[int]] | None = None) -> dict:
     """One engine command; returns its JSON document ({"result": ..., ...}). ``extra``: more engine options
-    (e.g. ``("--sarif", path)`` for suggest)."""
+    (e.g. ``("--sarif", path)`` for suggest). ``lines``: the added or modified lines per changed file, passed to
+    engines that know ``--changed-lines`` (they narrow the change's type chain to the changed code)."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / f"{cmd}.json"
         args = [*_command(), cmd, "--repo", str(repo), "-o", str(out)]
@@ -76,6 +104,11 @@ def run(cmd: str, repo: Path, *, snapshot: str | None = None, changed: list[str]
                 listing = Path(tmp) / "changed-files.txt"
                 listing.write_text("\n".join(changed) + "\n", encoding="utf-8")
                 args += ["--changed-files", f"@{listing}"]
+                if lines and supports(cmd, "--changed-lines"):
+                    ranges = Path(tmp) / "changed-lines.txt"
+                    ranges.write_text("".join(f"{p}\t{line_ranges(lines[p])}\n" for p in changed if lines.get(p)),
+                                      encoding="utf-8")
+                    args += ["--changed-lines", f"@{ranges}"]
         args += list(extra)
         res = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout,
                              env=env(untrusted))

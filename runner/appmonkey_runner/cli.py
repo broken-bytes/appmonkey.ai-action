@@ -73,7 +73,9 @@ def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None) -> dict
             log(f"engine {cmd}")
             extra = ("--sarif", str(Path(sarif).resolve())) if (sarif and cmd == "suggest") else ()
             results[cmd] = engine.run(cmd, repo, snapshot=scope, changed=paths, repository_id=ctx.repository,
-                                      untrusted=ctx.fork, extra=extra)
+                                      untrusted=ctx.fork, extra=extra,
+                                      lines={f["path"]: f.get("changed_lines") or [] for f in change["files"]}
+                                      if cmd == "analyze" else None)
         if sarif:
             log(f"SARIF written to {sarif}")
     else:
