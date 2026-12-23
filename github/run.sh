@@ -16,6 +16,8 @@ export APPMONKEY_FAIL_ON="${AM_FAIL_ON:-none}"
 [ -n "${AM_COVERAGE:-}" ] && export APPMONKEY_COVERAGE="$AM_COVERAGE"
 [ -n "${AM_TEST_RESULTS:-}" ] && export APPMONKEY_TEST_RESULTS="$AM_TEST_RESULTS"
 [ -n "${AM_XCRESULT:-}" ] && export APPMONKEY_XCRESULT="$AM_XCRESULT"
+[ -n "${AM_LINT:-}" ] && export APPMONKEY_LINT="$AM_LINT"
+[ -n "${AM_LINT_TIMEOUT:-}" ] && export APPMONKEY_LINT_TIMEOUT="$AM_LINT_TIMEOUT"
 export APPMONKEY_HEAD_SHA="${GH_HEAD_SHA:-${GITHUB_SHA:-}}"
 export APPMONKEY_HEAD_REF="${GH_HEAD_REF:-${GITHUB_REF_NAME:-}}"
 # The workflow's `default-branch`, else the repository's: the branch pull requests are compared with.

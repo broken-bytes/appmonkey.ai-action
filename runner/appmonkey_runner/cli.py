@@ -27,7 +27,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, bundle, context, engine, engine_fetch, gitdiff, reports, upload
+from . import __version__, bundle, context, engine, engine_fetch, gitdiff, lint, reports, upload
 
 
 def log(msg: str) -> None:
@@ -67,7 +67,8 @@ def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None, since: 
     log(f"{len(paths)} changed files ({sum(1 for f in change['files'] if f.get('source'))} source), "
         f"{len(change['deleted'])} deleted, merge base {base[:7]}")
     results, warnings = {}, []
-    if use_engine:
+    if use_engine:  # the team's linters first: the engine reads their reports
+        lint.run(repo, since, [p for p in paths if p.endswith(".swift")], log)
         scope = engine.snapshot_scope("review", ctx.pr_number, ctx.head_ref)
         for cmd in ("analyze", "suggest"):
             log(f"engine {cmd}")
@@ -97,6 +98,7 @@ def _baseline(ctx, repo: Path, use_engine: bool, since: float = 0.0) -> dict:
     _at_head(repo, ctx.head_sha)
     results, warnings = {}, []
     if use_engine:
+        lint.run(repo, since, None, log)
         for cmd in engine.BASELINE_COMMANDS:
             log(f"engine {cmd}")
             results[cmd] = engine.run(cmd, repo, repository_id=ctx.repository)

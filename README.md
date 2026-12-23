@@ -133,6 +133,14 @@ from `ci_post_xcodebuild.sh` to include its test results.
   - uses: broken-bytes/appmonkey.ai-action/github@v1
 ```
 
+**Linters:** before the analysis the runner runs the linters the repository is set up for, unless the job already
+wrote their reports: SwiftLint (a `.swiftlint.yml` and `swiftlint` installed; reviews lint only the changed Swift
+files), detekt (its Gradle plugin) and Android Lint (Android Gradle modules), in one `./gradlew --continue detekt
+lint`. Their findings join the review. Lint findings never fail the job; a missing JDK or Android SDK only logs a
+warning, so for Android put the step after your build setup (`actions/setup-java`). `lint: off` (GitHub input) /
+`APPMONKEY_LINT=off` turns it off, `lint: swiftlint` picks tools, `lint-timeout` / `APPMONKEY_LINT_TIMEOUT` limits
+the Gradle run (default 900 s).
+
 **Before you push:** `scripts/appmonkey-ci.sh local [--base REF] [--fail-on high]` runs the engine on your branch's
 changes (committed, staged, unstaged and new files) against the default branch and prints the suggestions. Nothing is
 uploaded. It gets the engine with an upload token (`APPMONKEY_TOKEN`), or uses `APPMONKEY_ENGINE_BIN`. Use it as a git

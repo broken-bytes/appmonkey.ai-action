@@ -39,6 +39,16 @@ inputs:
       Test result reports (JUnit XML globs), "off" for none. Empty: the usual Gradle, Surefire and fastlane locations,
       and Xcode result bundles.
     default: ""
+  lint:
+    description: >-
+      Run the linters the repository is set up for before the analysis, unless this job already wrote their reports:
+      SwiftLint (.swiftlint.yml and swiftlint installed), detekt (its Gradle plugin) and Android Lint (Android Gradle
+      modules; needs the JDK and Android SDK your build uses). "auto", "off", or a comma-separated subset of
+      swiftlint, detekt, android-lint.
+    default: auto
+  lint-timeout:
+    description: Seconds the Gradle lint tasks may take together.
+    default: "900"
   xcresult:
     description: >-
       An Xcode result bundle to read test results and coverage from (xcodebuild's -resultBundlePath). Empty: bundles
@@ -75,6 +85,8 @@ runs:
         AM_COVERAGE: ${{ inputs.coverage }}
         AM_TEST_RESULTS: ${{ inputs.test-results }}
         AM_XCRESULT: ${{ inputs.xcresult }}
+        AM_LINT: ${{ inputs.lint }}
+        AM_LINT_TIMEOUT: ${{ inputs.lint-timeout }}
         AM_CACHE_DIR: ${{ runner.temp }}/appmonkey-cache
         GH_EVENT_NAME: ${{ github.event_name }}
         GH_PR_NUMBER: ${{ github.event.pull_request.number }}
