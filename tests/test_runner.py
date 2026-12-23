@@ -464,6 +464,27 @@ def test_upload_token_is_used_without_an_oidc_token():
     assert context.from_env({**env, "APPMONKEY_ID_TOKEN": "jwt"}).auth_token == "jwt"  # OIDC wins when both are set
 
 
+def test_an_old_oidc_token_is_fetched_again_before_use(fake):
+    """GitHub's OIDC tokens expire minutes after they are issued; an analysis can take longer (an 18-minute initial
+    scan was refused with "token expired"), so each call to AppMonkey gets a token at most a minute old."""
+    env = {"APPMONKEY_PROVIDER": "github", "APPMONKEY_REPOSITORY": "a/b", "APPMONKEY_EVENT": "baseline",
+           "APPMONKEY_HEAD_SHA": "a" * 40, "APPMONKEY_ID_TOKEN": "first-jwt",
+           "APPMONKEY_ID_TOKEN_URL": f"{fake.url}/token?api-version=2.0&audience=appmonkey",
+           "APPMONKEY_ID_TOKEN_REQUEST": "req-secret"}
+    ctx = context.from_env(env)
+    assert ctx.auth_token == "first-jwt" and not fake.requests  # fresh from the wrapper: not fetched again
+    ctx.id_token_at -= context.ID_TOKEN_MAX_AGE + 1
+    assert ctx.auth_token == "oidc-token-123"
+    method, path, headers, _ = fake.requests[-1]
+    assert method == "GET" and path.endswith("audience=appmonkey") and headers["Authorization"] == "bearer req-secret"
+    public = json.dumps(ctx.public())
+    assert "req-secret" not in public and "token?api-version" not in public and "oidc-token-123" not in public
+    # the endpoint can't be reached: the token held so far is used
+    broken = context.from_env({**env, "APPMONKEY_ID_TOKEN_URL": "http://127.0.0.1:9/token"})
+    broken.id_token_at -= context.ID_TOKEN_MAX_AGE + 1
+    assert broken.auth_token == "first-jwt"
+
+
 def test_upload_errors_never_contain_the_token(monkeypatch):
     from appmonkey_runner import upload
     import urllib.error

@@ -17,19 +17,27 @@ CI's variables into these; nothing in the shared runner reads GITHUB_*, CI_* or 
   APPMONKEY_FORK            true when the change comes from a fork (then nothing is uploaded: no trusted token)
   APPMONKEY_SERVER          the AppMonkey cloud, e.g. https://api.appmonkey.ai
   APPMONKEY_ID_TOKEN        the CI's OIDC token for the AppMonkey audience (proves which repository is uploading)
+  APPMONKEY_ID_TOKEN_URL, APPMONKEY_ID_TOKEN_REQUEST
+                            where to get a fresh one (GitHub: the token request URL with the audience, and its bearer
+                            token). OIDC tokens live minutes, an analysis can take longer: each call to AppMonkey then
+                            uses a token at most ID_TOKEN_MAX_AGE seconds old
   APPMONKEY_TOKEN           CIs without OIDC (Bitrise, Xcode Cloud): the repository's upload token (am_..., created on
                             the dashboard's organisation settings page); used only when there is no APPMONKEY_ID_TOKEN
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from dataclasses import asdict, dataclass
+import time
+import urllib.request
+from dataclasses import asdict, dataclass, field
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 EVENTS = ("review", "baseline")
 PROVIDERS = ("github", "gitlab")
+ID_TOKEN_MAX_AGE = 60  # seconds: GitHub's OIDC tokens expire minutes after they are issued
 
 
 class ContextError(ValueError):
@@ -54,18 +62,42 @@ class Context:
     server: str | None = None
     id_token: str | None = None
     token: str | None = None  # APPMONKEY_TOKEN: an upload token, for CIs without OIDC
+    id_token_url: str | None = field(default=None, repr=False)      # where a fresh OIDC token comes from
+    id_token_request: str | None = field(default=None, repr=False)  # the bearer token for that request
+    id_token_at: float = field(default=0.0, repr=False)            # when id_token was issued (time.time())
 
     @property
     def auth_token(self) -> str | None:
-        """What the upload is authenticated with: the OIDC token, else the upload token."""
+        """What a call to AppMonkey is authenticated with: the OIDC token (fetched again when it is older than
+        ID_TOKEN_MAX_AGE and the CI says where from), else the upload token."""
+        if self.id_token_url and self.id_token_request and time.time() - self.id_token_at > ID_TOKEN_MAX_AGE:
+            fresh = fetch_id_token(self.id_token_url, self.id_token_request)
+            if fresh:
+                self.id_token, self.id_token_at = fresh, time.time()
         return self.id_token or self.token
 
     def public(self) -> dict:
         """Everything but the tokens (goes into the bundle and the logs)."""
         d = asdict(self)
-        d.pop("id_token")
-        d.pop("token")
+        for k in ("id_token", "token", "id_token_url", "id_token_request", "id_token_at"):
+            d.pop(k)
         return d
+
+
+def fetch_id_token(url: str, request_token: str) -> str | None:
+    """A fresh OIDC token from the CI's token endpoint (GitHub: {"value": "<jwt>"}), or None when it can't be had
+    (the token held so far is used then, and AppMonkey says if it expired)."""
+    req = urllib.request.Request(url, headers={"Authorization": f"bearer {request_token}",
+                                               "User-Agent": "appmonkey-ci-runner"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            value = json.loads(r.read().decode()).get("value")
+    except (OSError, ValueError):
+        return None
+    if isinstance(value, str) and value:
+        print(f"::add-mask::{value}", flush=True)  # GitHub hides it in the logs; other CIs print an opaque line
+        return value
+    return None
 
 
 def _get(env, name: str) -> str | None:
@@ -101,7 +133,11 @@ def from_env(env=None, event: str | None = None) -> Context:
         server=(_get(env, "SERVER") or "").rstrip("/") or None,
         id_token=_get(env, "ID_TOKEN"),
         token=_get(env, "TOKEN"),
+        id_token_url=_get(env, "ID_TOKEN_URL"),
+        id_token_request=_get(env, "ID_TOKEN_REQUEST"),
     )
+    if ctx.id_token:
+        ctx.id_token_at = time.time()  # the wrapper fetched it just before starting the runner
     if event == "review":
         base = (_get(env, "BASE_SHA") or "").lower()
         if not SHA_RE.match(base):

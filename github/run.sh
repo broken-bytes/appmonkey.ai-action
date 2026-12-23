@@ -66,6 +66,9 @@ elif [ "${APPMONKEY_FORK:-}" != "true" ]; then
   APPMONKEY_ID_TOKEN="$(printf '%s' "$token_json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])')"
   echo "::add-mask::$APPMONKEY_ID_TOKEN"
   export APPMONKEY_ID_TOKEN
+  # The token expires minutes after it is issued; the runner fetches a fresh one before each call to AppMonkey.
+  export APPMONKEY_ID_TOKEN_URL="$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AM_AUDIENCE:-appmonkey}"
+  export APPMONKEY_ID_TOKEN_REQUEST="$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
 fi
 
 exec bash "$HERE/../scripts/appmonkey-ci.sh" "${args[@]}" "$@"
