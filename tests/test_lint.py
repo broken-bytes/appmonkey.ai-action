@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,11 @@ exit 2
 # Writes the reports the real tools would (detekt in a nested module too) and fails like a lint error does.
 FAKE_GRADLEW = """#!/bin/sh
 echo "$@" >> "$RECORD/gradle-args"
+echo "$APPMONKEY_LINT_PROJECTS|$APPMONKEY_LINT_TASKS" >> "$RECORD/gradle-env"
+case " $* " in *" appmonkeyLint "*)
+  if [ -n "$NO_INIT" ]; then echo "Task 'appmonkeyLint' not found in root project 'app'." >&2; exit 1; fi
+  mkdir -p app/build/reports && echo '<issues/>' > app/build/reports/lint-results-debug.xml; exit 1;;
+esac
 case " $* " in *" detekt "*)
   if [ -n "$NO_DETEKT" ]; then echo "Task 'detekt' not found in root project 'app'." >&2; exit 1; fi
   mkdir -p app/build/reports/detekt features/auth/login/build/reports/detekt
@@ -142,7 +148,7 @@ def test_a_hanging_tool_is_stopped(tmp_path):
 
 def test_the_runner_lints_before_the_engine(repo, monkeypatch):
     calls = []
-    monkeypatch.setattr(lint, "run", lambda r, since, paths, log, env=None: calls.append(("lint", paths)))
+    monkeypatch.setattr(lint, "run", lambda r, since, paths, log, env=None, changed=None: calls.append(("lint", paths)))
     monkeypatch.setattr(engine, "run", lambda cmd, *a, **k: calls.append(("engine", cmd)) or {"result": {}})
     monkeypatch.setattr(engine, "version", lambda: "fake")
     ctx = context.Context(provider="github", forge_url="https://github.com", repository="acme/app", event="review",
@@ -152,3 +158,82 @@ def test_the_runner_lints_before_the_engine(repo, monkeypatch):
     calls.clear()
     cli._baseline(ctx, repo["path"], True)
     assert calls[0] == ("lint", None) and calls[1][0] == "engine"
+
+
+def modules_repo(tmp_path: Path) -> Path:
+    r = android_repo(tmp_path)
+    for m in ("features/login/impl", "libraries/matrix/impl", "plugins"):
+        (r / m).mkdir(parents=True)
+        (r / m / "build.gradle.kts").write_text("plugins { alias(libs.plugins.android.library) }\n")
+    (r / "plugins" / "settings.gradle.kts").write_text("")  # an included build: build logic
+    return r
+
+
+def test_the_gradle_projects_of_a_change(tmp_path):
+    r = modules_repo(tmp_path)
+    assert lint.gradle_projects(r, ["features/login/impl/src/main/kotlin/Login.kt", "libraries/matrix/impl/x.xml",
+                                    "features/login/impl/build.gradle.kts", "README.md"]) == [
+        ":features:login:impl", ":libraries:matrix:impl"]
+    assert lint.gradle_projects(r, ["docs/notes.md", "README.md"]) == []
+    # build logic: every module
+    for build_logic in ("gradle/libs.versions.toml", "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
+                        "buildSrc/src/main/kotlin/Conventions.kt", "plugins/src/main/kotlin/Plugin.kt"):
+        assert lint.gradle_projects(r, ["app/src/A.kt", build_logic]) is None, build_logic
+
+
+def test_a_review_lints_only_the_changed_modules(tmp_path, env):
+    r = modules_repo(tmp_path)
+    logs = []
+    res = lint.run(r, 0.0, [], logs.append, changed=["features/login/impl/src/main/kotlin/Login.kt", "README.md"])
+    assert res["ran"] == ["detekt", "android-lint"]
+    args = (env / "gradle-args").read_text().split()
+    assert args[:3] == ["--continue", "--console=plain", "-I"] and args[4:] == ["appmonkeyLint"]
+    assert args[3].endswith(".gradle") and not Path(args[3]).exists()  # the init script is removed afterwards
+    assert (env / "gradle-env").read_text().strip() == ":features:login:impl|detekt,lint"
+    assert any("gradle detekt lint in 1 changed module(s): :features:login:impl" in m for m in logs)
+    # nothing in a Gradle module changed: no Gradle at all
+    (env / "gradle-args").unlink()
+    res = lint.run(r, 0.0, [], logs.append, changed=["docs/notes.md"])
+    assert res["ran"] == [] and not (env / "gradle-args").exists()
+    assert any("no changed file is in a Gradle module" in m for m in logs)
+
+
+def test_a_build_logic_change_or_a_failing_init_script_lints_every_module(tmp_path, env, monkeypatch):
+    r = modules_repo(tmp_path)
+    lint.run(r, 0.0, [], lambda m: None, changed=["gradle/libs.versions.toml", "app/src/A.kt"])
+    assert (env / "gradle-args").read_text().split() == ["--continue", "--console=plain", "detekt", "lint"]
+    (env / "gradle-args").unlink()
+    monkeypatch.setenv("NO_INIT", "1")
+    logs = []
+    lint.run(r, time.time() + 60, [], logs.append, changed=["app/src/A.kt"])  # the first run's reports are older
+    runs = [ln.split() for ln in (env / "gradle-args").read_text().splitlines()]
+    assert runs[0][-1] == "appmonkeyLint" and runs[1] == ["--continue", "--console=plain", "detekt", "lint"]
+    assert any("changed-module selection did not load" in m for m in logs)
+
+
+@pytest.mark.skipif(not shutil.which("gradle", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin"),
+                    reason="Gradle is not installed")
+def test_the_init_script_with_real_gradle(tmp_path, monkeypatch):
+    """detekt in every project (from the root, like Element X), lint in some; a JVM module and an unknown path."""
+    gradle = shutil.which("gradle", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
+    p = tmp_path / "proj"
+    for m in ("app", "libraries/matrix/impl", "jvmonly"):
+        (p / m).mkdir(parents=True)
+    (p / "settings.gradle").write_text('rootProject.name = "demo"\ninclude(":app", ":libraries:matrix:impl", ":jvmonly")\n')
+    (p / "build.gradle").write_text('allprojects {\n  def m = layout.projectDirectory.file("ran-detekt").asFile\n'
+                                    '  tasks.register("detekt") { doLast { m.text = "x" } }\n}\n')
+    for m in ("app", "libraries/matrix/impl"):
+        (p / m / "build.gradle").write_text('def m = layout.projectDirectory.file("ran-lint").asFile\n'
+                                            'tasks.register("lint") { doLast { m.text = "x" } }\n')
+    (p / "jvmonly" / "build.gradle").write_text("")
+    init = tmp_path / "init.gradle"
+    init.write_text(lint.GRADLE_INIT)
+    for extra in ([], ["-Dorg.gradle.configureondemand=true"], ["--configuration-cache"]):
+        for f in p.rglob("ran-*"):
+            f.unlink()
+        code, out, err = lint._run([gradle, "-q", "--console=plain", "-I", str(init), *extra, "appmonkeyLint"], p, 300,
+                                   {"APPMONKEY_LINT_PROJECTS": ":libraries:matrix:impl,:jvmonly,:missing",
+                                    "APPMONKEY_LINT_TASKS": "detekt,lint", "GRADLE_USER_HOME": str(tmp_path / "gh")})
+        assert code == 0, err
+        assert sorted(f.relative_to(p).as_posix() for f in p.rglob("ran-*")) == [
+            "jvmonly/ran-detekt", "libraries/matrix/impl/ran-detekt", "libraries/matrix/impl/ran-lint"], extra

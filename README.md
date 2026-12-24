@@ -135,8 +135,10 @@ from `ci_post_xcodebuild.sh` to include its test results.
 
 **Linters:** before the analysis the runner runs the linters the repository is set up for, unless the job already
 wrote their reports: SwiftLint (a `.swiftlint.yml` and `swiftlint` installed; reviews lint only the changed Swift
-files), detekt (its Gradle plugin) and Android Lint (Android Gradle modules), in one `./gradlew --continue detekt
-lint`. Their findings join the review. Lint findings never fail the job; a missing JDK or Android SDK only logs a
+files), detekt (its Gradle plugin) and Android Lint (Android Gradle modules), in one `./gradlew --continue` run.
+Reviews run detekt and lint only in the Gradle modules that contain a changed file (all modules when the change
+touches the build logic: settings, root build files, the version catalog, `buildSrc` or an included build); the
+first analysis lints every module. Their findings join the review. Lint findings never fail the job; a missing JDK or Android SDK only logs a
 warning, so for Android put the step after your build setup (`actions/setup-java`). `lint: off` (GitHub input) /
 `APPMONKEY_LINT=off` turns it off, `lint: swiftlint` picks tools, `lint-timeout` / `APPMONKEY_LINT_TIMEOUT` limits
 the Gradle run (default 900 s).

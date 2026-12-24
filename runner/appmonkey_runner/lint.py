@@ -12,7 +12,11 @@ APPMONKEY_LINT       auto (default): every tool the repository is set up for; of
 APPMONKEY_LINT_TIMEOUT  seconds for the Gradle run (default 900); SwiftLint gets at most 300
 APPMONKEY_SWIFTLINT  the swiftlint binary (default: on PATH)
 
-Reviews lint only the changed Swift files with SwiftLint; Gradle tasks run per module as configured.
+Reviews lint only the changed Swift files with SwiftLint, and run the Gradle tasks only in the Gradle projects that
+contain a changed file (an init script adds one task, ``appmonkeyLint``, that depends on them): a review uses
+findings in changed files only, and linting every module of a large app took 14 of a 17-minute run (Element X
+Android, 270 modules) and once starved the runner. A change to the build logic (settings, a root build file, the
+version catalog, buildSrc or an included build) lints every module, as does the first analysis.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable
@@ -40,6 +45,50 @@ GRADLE_FILES = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build
 DETEKT_PLUGIN = re.compile(r"io\.gitlab\.arturbosch\.detekt|\bdev\.detekt\b|\bdetekt\s*\{|plugins\.detekt\b")
 ANDROID_PLUGIN = re.compile(r"com\.android\.(application|library|dynamic-feature|test)\b|"
                             r"plugins\.android\.(application|library)\b|\bandroid(Application|Library)\b")
+
+
+BUILD_LOGIC_DIRS = ("buildSrc", "build-logic", "gradle")
+# Groovy, so it works with Groovy and Kotlin builds alike. evaluationDependsOn: with configure-on-demand the changed
+# projects are otherwise not configured, and their tasks not found. Tested with configure-on-demand and the
+# configuration cache (Gradle 9).
+GRADLE_INIT = """// AppMonkey: run the lint tasks of the projects a pull request changed. A project that doesn't exist or has
+// no such task is skipped (naming ":x:lint" on the command line would fail the whole build instead).
+def wanted = (System.getenv("APPMONKEY_LINT_PROJECTS") ?: "").tokenize(",")
+def names = (System.getenv("APPMONKEY_LINT_TASKS") ?: "").tokenize(",")
+gradle.rootProject { root ->
+    root.afterEvaluate {
+        def found = []
+        wanted.each { path ->
+            def p = root.findProject(path)
+            if (p == null) return
+            root.evaluationDependsOn(path)
+            names.each { n -> def t = p.tasks.findByName(n); if (t != null) found << t }
+        }
+        root.tasks.register("appmonkeyLint") { it.dependsOn(found) }
+    }
+}
+"""
+
+
+def gradle_projects(repo: Path, changed: list[str]) -> list[str] | None:
+    """The Gradle projects (":features:login:impl") that contain a changed file: the nearest folder with a build file,
+    named by its path (Gradle's default; settings that point projects elsewhere just find no project there). None
+    when a change touches the build logic, so every module is linted."""
+    out: set[str] = set()
+    for rel in changed:
+        parts = Path(rel).parts
+        if not parts:
+            continue
+        if parts[0] in BUILD_LOGIC_DIRS or rel in GRADLE_FILES or rel == "gradle.properties":
+            return None
+        for depth in range(len(parts) - 1, 0, -1):  # a file in the root folder belongs to no module
+            folder = repo.joinpath(*parts[:depth])
+            if any((folder / s).is_file() for s in ("settings.gradle", "settings.gradle.kts")):
+                return None  # an included build (build logic)
+            if any((folder / b).is_file() for b in ("build.gradle", "build.gradle.kts")):
+                out.add(":" + ":".join(parts[:depth]))
+                break
+    return sorted(out)
 
 
 def selected(env: dict | None = None) -> set[str]:
@@ -93,10 +142,11 @@ def plan(repo: Path, tools: set[str], since: float, swift_paths: list[str] | Non
     return out
 
 
-def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[int | None, str, str]:
-    """(exit code or None on timeout, stdout, stderr); on timeout the whole process group is stopped."""
+def _run(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> tuple[int | None, str, str]:
+    """(exit code or None on timeout, stdout, stderr); on timeout the whole process group is stopped. ``env``: added
+    to the environment."""
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            errors="replace", start_new_session=True)
+                            errors="replace", start_new_session=True, env={**os.environ, **env} if env else None)
     try:
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err
@@ -147,19 +197,44 @@ def gradle_timeout() -> int:
         return 900
 
 
-def run_gradle(repo: Path, tasks: list[str], since: float, log: Callable[[str], None]) -> list[str]:
+def run_gradle(repo: Path, tasks: list[str], since: float, log: Callable[[str], None],
+               projects: list[str] | None = None) -> list[str]:
     """Runs the tasks in one Gradle invocation (--continue: a module's lint errors don't stop the others); returns
-    the new reports' paths."""
+    the new reports' paths. ``projects``: only in these Gradle projects (GRADLE_INIT), else in every module."""
     timeout = gradle_timeout()
     started = time.monotonic()
-    log(f"gradle {' '.join(tasks)} (up to {timeout} s; APPMONKEY_LINT=off skips it)")
+    where = (f" in {len(projects)} changed module(s): {', '.join(projects[:6])}{' ...' if len(projects) > 6 else ''}"
+             if projects is not None else "")
+    log(f"gradle {' '.join(tasks)}{where} (up to {timeout} s; APPMONKEY_LINT=off skips it)")
+    init = None
+    if projects is not None:
+        with tempfile.NamedTemporaryFile("w", suffix=".gradle", prefix="appmonkey-lint-", delete=False) as f:
+            f.write(GRADLE_INIT)
+            init = f.name
+    try:
+        return _gradle(repo, tasks, since, log, started, timeout, projects, init)
+    finally:
+        if init:
+            os.unlink(init)
+
+
+def _gradle(repo: Path, tasks: list[str], since: float, log: Callable[[str], None], started: float, timeout: int,
+            projects: list[str] | None, init: str | None) -> list[str]:
     while True:
+        if init:
+            cmd = ["sh", "./gradlew", "--continue", "--console=plain", "-I", init, "appmonkeyLint"]
+            env = {"APPMONKEY_LINT_PROJECTS": ",".join(projects or []), "APPMONKEY_LINT_TASKS": ",".join(tasks)}
+        else:
+            cmd, env = ["sh", "./gradlew", "--continue", "--console=plain", *tasks], None
         try:
-            code, out, err = _run(["sh", "./gradlew", "--continue", "--console=plain", *tasks], repo,
-                                  max(60, int(timeout - (time.monotonic() - started))))
+            code, out, err = _run(cmd, repo, max(60, int(timeout - (time.monotonic() - started))), env)
         except OSError as e:
             log(f"warning: gradle could not run: {e}")
             return []
+        if init and code and "appmonkeyLint" in (err or "") and re.search(r"not found|init script", err or "", re.I):
+            log(f"gradle: the changed-module selection did not load ({_tail(err, 2)}); linting every module")
+            init = None
+            continue
         # A plugin in the version catalog or build-logic that no module applies: its task doesn't exist, and
         # Gradle then runs nothing. Run the other tasks.
         missing = [t for t in tasks if re.search(rf"Task '{t}' not found|task '{t}' not found|'{t}' is ambiguous",
@@ -187,8 +262,9 @@ def run_gradle(repo: Path, tasks: list[str], since: float, log: Callable[[str], 
 
 
 def run(repo: Path, since: float, swift_paths: list[str] | None, log: Callable[[str], None],
-        env: dict | None = None) -> dict:
-    """Runs what plan() picks; returns {"ran": [...], "skipped": {tool: reason}} for the log."""
+        env: dict | None = None, changed: list[str] | None = None) -> dict:
+    """Runs what plan() picks; returns {"ran": [...], "skipped": {tool: reason}} for the log. ``changed``: a review's
+    changed paths (Gradle then lints only their modules); None lints every module."""
     tools = selected(env)
     if not tools:
         return {"ran": [], "skipped": {}}
@@ -199,6 +275,10 @@ def run(repo: Path, since: float, swift_paths: list[str] | None, log: Callable[[
     if "swiftlint" in p and run_swiftlint(repo, p["swiftlint"], log):
         ran.append("swiftlint")
     if p["gradle"]:
-        run_gradle(repo, p["gradle"], since, log)
-        ran += ["detekt" if t == "detekt" else "android-lint" for t in p["gradle"]]
+        projects = gradle_projects(repo, changed) if changed is not None else None
+        if projects == []:
+            log("gradle lint: skipped (no changed file is in a Gradle module)")
+        else:
+            run_gradle(repo, p["gradle"], since, log, projects)
+            ran += ["detekt" if t == "detekt" else "android-lint" for t in p["gradle"]]
     return {"ran": ran, "skipped": p["skipped"]}

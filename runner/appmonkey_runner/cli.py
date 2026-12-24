@@ -68,7 +68,8 @@ def _review(ctx, repo: Path, use_engine: bool, sarif: str | None = None, since: 
         f"{len(change['deleted'])} deleted, merge base {base[:7]}")
     results, warnings = {}, []
     if use_engine:  # the team's linters first: the engine reads their reports
-        lint.run(repo, since, [p for p in paths if p.endswith(".swift")], log)
+        lint.run(repo, since, [p for p in paths if p.endswith(".swift")], log,
+                 changed=paths + list(change.get("deleted") or []))
         scope = engine.snapshot_scope("review", ctx.pr_number, ctx.head_ref)
         for cmd in ("analyze", "suggest"):
             log(f"engine {cmd}")
